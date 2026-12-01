@@ -595,8 +595,18 @@
             return;
         }
 
-        const padL = 45, padR = 48, padT = 32, padB = 50;
+        const padL = 45, padR = 48, padT = 32;
         const plotW = w - padL - padR;
+        const slotW = plotW / labels.length;
+
+        // Auto-detect if defect names will overlap; tilt only when crowded, keep horizontal when normal
+        ctx.font = '600 11.5px system-ui, sans-serif';
+        const maxLblW = Math.max(...labels.map(l => {
+            const s = l.length > 14 ? l.substring(0, 12) + '..' : l;
+            return ctx.measureText(s).width;
+        }));
+        const shouldTilt = labels.length > 6 || maxLblW > (slotW - 6);
+        const padB = shouldTilt ? 76 : 50;
         const plotH = h - padT - padB;
         const maxCount = Math.max(...counts, 1);
         const yMax = Math.ceil(maxCount * 1.25);
@@ -622,7 +632,6 @@
             ctx.fillText(((100 / steps) * i).toFixed(0) + '%', rx + padL + plotW + 6, y);
         }
 
-        const slotW = plotW / labels.length;
         const barW = Math.min(65, slotW * 0.72);
         const linePts = [];
 
@@ -635,11 +644,24 @@
             ctx.fillStyle = (barColors && barColors[i]) ? barColors[i] : '#4E79A7';
             ctx.fillRect(cx - barW / 2, by, barW, barH);
 
-            const shortLbl = lbl.length > 14 ? lbl.substring(0, 12) + '..' : lbl;
             ctx.fillStyle = '#141413';
-            ctx.font = '600 11.5px system-ui, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(shortLbl, cx, ry + padT + plotH + 18);
+            if (shouldTilt) {
+                const tiltLbl = lbl.length > 16 ? lbl.substring(0, 14) + '..' : lbl;
+                ctx.save();
+                ctx.translate(cx + 3, ry + padT + plotH + 9);
+                ctx.rotate(-Math.PI / 5.5); // ~33 deg tilt so crowded labels never overlap
+                ctx.font = '600 10.5px system-ui, sans-serif';
+                ctx.textAlign = 'right';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(tiltLbl, 0, 0);
+                ctx.restore();
+            } else {
+                const shortLbl = lbl.length > 14 ? lbl.substring(0, 12) + '..' : lbl;
+                ctx.font = '600 11.5px system-ui, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(shortLbl, cx, ry + padT + plotH + 18);
+            }
 
             const py = ry + padT + plotH - (cumPct[i] / 100) * plotH;
             linePts.push({ x: cx, y: py, val: val, barTop: by });
