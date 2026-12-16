@@ -830,9 +830,31 @@
         processedBarcodes.clear();
     }
 
-    function parseMESData(dataArray) {
+    function parseMESData(dataArray, overwriteExisting = false) {
         if (!Array.isArray(dataArray)) return;
-        let lastSeenModel = {}; 
+        let lastSeenModel = {};
+
+        // If re-uploading/overwriting with a newer MES export, clear previously parsed date buckets so
+        // completed A/Attention/F rolls replace stale "Inspection Ongoing" counts from earlier uploads
+        if (overwriteExisting) {
+            let incomingDates = new Set();
+            dataArray.forEach(rawRow => {
+                let tRaw = rawRow['Cut Film Time'];
+                if (!tRaw) return;
+                let dObj = parseMESDateObj(tRaw);
+                if (!dObj || isNaN(dObj.getTime())) return;
+                let hr = dObj.getHours();
+                let rDObj = new Date(dObj);
+                if (hr < 8) rDObj.setDate(rDObj.getDate() - 1);
+                let rD = `${rDObj.getFullYear()}-${String(rDObj.getMonth()+1).padStart(2,'0')}-${String(rDObj.getDate()).padStart(2,'0')}`;
+                incomingDates.add(rD);
+            });
+            incomingDates.forEach(rD => {
+                delete globalStore.data_by_date[rD];
+            });
+            globalStore.dates = globalStore.dates.filter(d => !incomingDates.has(d));
+            processedBarcodes.clear();
+        }
         
         dataArray.sort((a, b) => {
             let ta = new Date(a['Cut Film Time'] || 0).getTime();
@@ -852,7 +874,7 @@
             let barcode = row['Large cut labels'] || (row['Scan label'] ? row['Scan label'] + '_' + row['work station'] : row['Document No_']);
             
             if (!line || !timeRaw || !barcode) return;
-            if (processedBarcodes.has(barcode)) return;
+            if (!overwriteExisting && processedBarcodes.has(barcode)) return;
             processedBarcodes.add(barcode);
             
             let dateObj = parseMESDateObj(timeRaw);
@@ -1111,8 +1133,8 @@
                     return cleanRow;
                 });
 
-                // 1. Parse and render 4-Hour QC summary tables & charts locally
-                parseMESData(sanitizedData);
+                // 1. Parse and render 4-Hour QC summary tables & charts locally (overwrite stale in-progress rolls for uploaded dates)
+                parseMESData(sanitizedData, true);
                 updateDropdownAndRender();
 
                 let selDate = document.getElementById('dateSelector').value;
