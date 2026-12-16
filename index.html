@@ -890,38 +890,61 @@
             
             let shiftData = dayData[line].shifts[intervalIndex];
             if (!shiftData.models[currentModel]) {
-                shiftData.models[currentModel] = { total: 0, a: 0, n: 0, f: 0, defects: {}, stationRemarks: {} };
+                shiftData.models[currentModel] = { total: 0, totalArea: 0, a: 0, n: 0, f: 0, inProgress: 0, defects: {}, stationRemarks: {} };
             }
             let mData = shiftData.models[currentModel];
             let comp = String(row['Comprehensive inspection'] || '').trim();
-            
-            if (comp === 'A' || comp === '注意' || comp === 'F') {
-                shiftData.total += 1;
-                mData.total += 1;
-                if (comp === 'A') mData.a += 1;
-                else if (comp === '注意') mData.n += 1;
-                else if (comp === 'F') mData.f += 1;
-    
-                let rawRemark = row['Station remarks'] || row['Station Remarks'] || row['Station remark'] || row['Station Remark'] || row['Remarks'] || row['Remark'];
-                let remarkKey = (rawRemark !== undefined && rawRemark !== null) ? String(rawRemark).trim() : '';
-                if (remarkKey === '') remarkKey = (comp === 'F') ? 'Blank (F)' : 'Blank';
-                mData.stationRemarks[remarkKey] = (mData.stationRemarks[remarkKey] || 0) + 1;
-                
-                if (comp === '注意') {
-                    let def1 = row['The main defects in the appearance of large slitting'];
-                    let def2 = row['The appearance of the quality inspection instrument is mainly defective'];
-                    let ws = String(row['work station'] || row['Work station'] || row['Work Station'] || '').trim();
-                    
-                    const addDefect = (desc) => {
-                        if (desc && typeof desc === 'string' && desc.trim() !== '') {
-                            let nDef = desc.trim().charAt(0).toUpperCase() + desc.trim().slice(1).toLowerCase();
-                            if (!mData.defects[nDef]) mData.defects[nDef] = [];
-                            mData.defects[nDef].push(ws);
-                        }
-                    };
-                    addDefect(def1);
-                    addDefect(def2);
+
+            // Extract area (m²) from MES export columns (Area / Square meter / Length * Width)
+            let rowArea = findNumericMeasurement(
+                row,
+                ['Area', 'Area (㎡)', 'Area(㎡)', 'Area (m2)', 'Area(m2)', 'Square meter', 'Square Meter', '面积', '面积(㎡)', '面积(m2)', '总面积', 'Cutting area', 'Slitting area'],
+                /^(area|square\s*meter|面积|总面积)/i
+            );
+            if (rowArea === null) {
+                let lenVal = findNumericMeasurement(row, ['Length', 'Length (m)', 'Length(m)', '长度', '米数'], /^(length|长度|米数)/i);
+                let widVal = findNumericMeasurement(row, ['Width', 'Width (mm)', 'Width(mm)', '宽度', '幅宽'], /^(width|宽度|幅宽)/i);
+                if (lenVal !== null && widVal !== null) {
+                    // If width is > 10, assume mm and convert to meters
+                    let widMeters = widVal > 10 ? widVal / 1000 : widVal;
+                    rowArea = Number((lenVal * widMeters).toFixed(2));
                 }
+            }
+            
+            // Count both completed (A, 注意, F) and incomplete (in-progress) reports in Total Output
+            shiftData.total += 1;
+            mData.total += 1;
+            if (rowArea !== null) {
+                mData.totalArea = (mData.totalArea || 0) + rowArea;
+            }
+            if (comp === 'A') mData.a += 1;
+            else if (comp === '注意') mData.n += 1;
+            else if (comp === 'F') mData.f += 1;
+            else mData.inProgress += 1;
+
+            let rawRemark = row['Station remarks'] || row['Station Remarks'] || row['Station remark'] || row['Station Remark'] || row['Remarks'] || row['Remark'];
+            let remarkKey = (rawRemark !== undefined && rawRemark !== null) ? String(rawRemark).trim() : '';
+            if (remarkKey === '') {
+                if (comp === 'F') remarkKey = 'Blank (F)';
+                else if (comp === 'A' || comp === '注意') remarkKey = 'Blank';
+                else remarkKey = 'In Progress';
+            }
+            mData.stationRemarks[remarkKey] = (mData.stationRemarks[remarkKey] || 0) + 1;
+            
+            if (comp === '注意') {
+                let def1 = row['The main defects in the appearance of large slitting'];
+                let def2 = row['The appearance of the quality inspection instrument is mainly defective'];
+                let ws = String(row['work station'] || row['Work station'] || row['Work Station'] || '').trim();
+                
+                const addDefect = (desc) => {
+                    if (desc && typeof desc === 'string' && desc.trim() !== '') {
+                        let nDef = desc.trim().charAt(0).toUpperCase() + desc.trim().slice(1).toLowerCase();
+                        if (!mData.defects[nDef]) mData.defects[nDef] = [];
+                        mData.defects[nDef].push(ws);
+                    }
+                };
+                addDefect(def1);
+                addDefect(def2);
             }
         });
         globalStore.dates.sort((a, b) => new Date(b) - new Date(a));
@@ -1258,27 +1281,39 @@
         const intervals = globalStore.intervals;
         let rowsHtml = '';
         
-        let totalTableRows = lineData.shifts.reduce((sum, shift) => sum + shift.rows.length, 0);
+        let totalTableRows = lineData.shifts.reduce((sum, shift) => sum + shift.rows.reduce((s, r) => s + (r.inProgress > 0 ? 2 : 1), 0), 0);
 
         lineData.shifts.forEach((shift, index) => {
             const time = intervals[index];
+            const shiftRowSpan = shift.rows.reduce((s, r) => s + (r.inProgress > 0 ? 2 : 1), 0);
             
             shift.rows.forEach((r, rIdx) => {
-                let desc = Object.entries(r.defects).sort((a, b) => b[1].length - a[1].length).map(([k, v]) => {
+                let descParts = Object.entries(r.defects).sort((a, b) => b[1].length - a[1].length).map(([k, v]) => {
                     let uniqueWS = [...new Set(v.filter(w => w !== ''))].map(w => 'WS' + w).join(',');
                     let wsStr = uniqueWS ? ` ${uniqueWS}` : '';
                     return `${k}${wsStr} (${v.length})`;
-                }).join(', ');
-                if (desc === '') desc = '-';
+                });
+                let desc = descParts.length > 0 ? descParts.join(', ') : '-';
                 
                 const aGradeRate = r.total > 0 ? ((r.a / r.total) * 100).toFixed(2) + '%' : '0.00%';
+                const hasIP = (r.inProgress || 0) > 0;
+                const rSpanAttr = hasIP ? ' rowspan="2"' : '';
                 
                 const dateCell = (index === 0 && rIdx === 0) ? `<td rowspan="${totalTableRows}">${selectedDate}</td>` : '';
-                const timeCell = (rIdx === 0) ? `<td rowspan="${shift.rows.length}">${time}</td>` : '';
+                const timeCell = (rIdx === 0) ? `<td rowspan="${shiftRowSpan}">${time}</td>` : '';
                 
                 let displayModel = r.model || '';
+                let areaVal = r.totalArea || 0;
+                let areaFormatted = Number.isInteger(areaVal) ? areaVal.toLocaleString() : areaVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                let totalOutputHtml = r.total > 0
+                    ? `<div style="font-weight: 600;">${r.total} ${r.total === 1 ? 'roll' : 'rolls'}</div><div style="font-size: 11.5px; color: #52514e; margin-top: 2px;">(${areaFormatted} m²)</div>`
+                    : `<div>0</div>`;
+                let ipRollUnit = r.inProgress === 1 ? 'roll' : 'rolls';
                 
-                rowsHtml += `<tr>${dateCell}${timeCell}<td>${displayModel}</td><td>${r.total}</td><td>${r.a}</td><td>${r.n}</td><td>${r.f}</td><td>${aGradeRate}</td><td class="desc">${desc}</td></tr>`;
+                rowsHtml += `<tr>${dateCell}${timeCell}<td${rSpanAttr}>${displayModel}</td><td${rSpanAttr}>${totalOutputHtml}</td><td>${r.a}</td><td>${r.n}</td><td>${r.f}</td><td>${aGradeRate}</td><td class="desc"${rSpanAttr}>${desc}</td></tr>`;
+                if (hasIP) {
+                    rowsHtml += `<tr style="height: 28px; background-color: #fff8e6;"><td colspan="4" style="font-size: 12px; color: #a14a00; font-weight: 600; padding: 4px;">⏳ Inspection Ongoing (${r.inProgress} ${ipRollUnit})</td></tr>`;
+                }
             });
         });
         
@@ -1313,31 +1348,40 @@
         let remarkList = Array.from(uniqueRemarks).sort();
 
         let shiftColsHTML = intervals.map(t => `<th style="background-color: ${getSubHeaderColor(line)};">${t}</th>`).join('');
-        let aRow = `<tr><td rowspan="4">Comprehensive Grade<br>(总评)</td><td>A</td>`;
+        let aTot = 0, nTot = 0, fTot = 0, ipTot = 0, overallTot = 0;
+        let shiftStats = lineData.shifts.map(s => {
+            let sa = 0, sn = 0, sf = 0, sip = 0, st = 0;
+            s.rows.forEach(r => {
+                sa += r.a; sn += r.n; sf += r.f; sip += (r.inProgress || 0); st += r.total;
+            });
+            aTot += sa; nTot += sn; fTot += sf; ipTot += sip; overallTot += st;
+            return { sa, sn, sf, sip, st };
+        });
+
+        let gradeRowSpan = ipTot > 0 ? 5 : 4;
+        let aRow = `<tr><td rowspan="${gradeRowSpan}">Comprehensive Grade<br>(总评)</td><td>A</td>`;
         let nRow = `<tr><td>注意 (Attention)</td>`;
         let fRow = `<tr><td>F</td>`;
+        let ipRow = ipTot > 0 ? `<tr style="color: #52514e;"><td>In Progress (检验中)</td>` : '';
         let totOutRow = `<tr style="background-color: #f8f8f6; font-weight: 600;"><td>Total Output (总产出)</td>`;
-        let aTot = 0, nTot = 0, fTot = 0, overallTot = 0;
         
-        lineData.shifts.forEach(s => {
-            let shiftTotalA = 0, shiftTotalN = 0, shiftTotalF = 0, shiftTotalOutput = 0;
-            s.rows.forEach(r => {
-                shiftTotalA += r.a; shiftTotalN += r.n; shiftTotalF += r.f; shiftTotalOutput += r.total;
-            });
-            aRow += `<td>${shiftTotalA}</td>`; aTot += shiftTotalA; 
-            nRow += `<td>${shiftTotalN}</td>`; nTot += shiftTotalN; 
-            fRow += `<td>${shiftTotalF}</td>`; fTot += shiftTotalF; 
-            totOutRow += `<td><b>${shiftTotalOutput}</b></td>`;
-            overallTot += shiftTotalOutput;
+        shiftStats.forEach(st => {
+            aRow += `<td>${st.sa}</td>`;
+            nRow += `<td>${st.sn}</td>`;
+            fRow += `<td>${st.sf}</td>`;
+            if (ipTot > 0) ipRow += `<td>${st.sip}</td>`;
+            totOutRow += `<td><b>${st.st}</b></td>`;
         });
         
         let aPct = overallTot ? ((aTot/overallTot)*100).toFixed(2)+'%' : '0.00%';
         let nPct = overallTot ? ((nTot/overallTot)*100).toFixed(2)+'%' : '0.00%';
         let fPct = overallTot ? ((fTot/overallTot)*100).toFixed(2)+'%' : '0.00%';
+        let ipPct = overallTot ? ((ipTot/overallTot)*100).toFixed(2)+'%' : '0.00%';
         let totPct = overallTot > 0 ? '100.00%' : '0.00%';
         aRow += `<td><b>${aTot}</b> (${aPct})</td></tr>`;
         nRow += `<td><b>${nTot}</b> (${nPct})</td></tr>`;
         fRow += `<td><b>${fTot}</b> (${fPct})</td></tr>`;
+        if (ipTot > 0) ipRow += `<td><b>${ipTot}</b> (${ipPct})</td></tr>`;
         totOutRow += `<td><b>${overallTot}</b> (${totPct})</td></tr>`;
 
         let remarkRowsHTML = '';
@@ -1379,7 +1423,7 @@
                         <th style="width: 15%; background-color: ${getSubHeaderColor(line)};">Category (类别)</th><th style="width: 15%; background-color: ${getSubHeaderColor(line)};">Item (项目)</th>${shiftColsHTML}<th style="width: 15%; background-color: ${getSubHeaderColor(line)};">Total (总计)</th>
                     </tr>
                 </thead>
-                <tbody>${aRow}${nRow}${fRow}${totOutRow}${remarkRowsHTML}</tbody>
+                <tbody>${aRow}${nRow}${fRow}${ipRow}${totOutRow}${remarkRowsHTML}</tbody>
             </table>
         </div>`;
     }
@@ -1436,13 +1480,13 @@
                 
                 if (modelsInShift.length === 0) {
                     tShift.rows.push({
-                        model: storedModel, total: 0, a: 0, n: 0, f: 0, defects: {}, stationRemarks: {}
+                        model: storedModel, total: 0, totalArea: 0, a: 0, n: 0, f: 0, inProgress: 0, defects: {}, stationRemarks: {}
                     });
                 } else {
                     modelsInShift.forEach(m => {
                         let md = rawShift.models[m];
                         let newRow = {
-                            model: m, total: md.total, a: md.a, n: md.n, f: md.f, defects: {}, stationRemarks: {}
+                            model: m, total: md.total, totalArea: md.totalArea || 0, a: md.a, n: md.n, f: md.f, inProgress: md.inProgress || 0, defects: {}, stationRemarks: {}
                         };
                         for (let d in md.defects) newRow.defects[d] = [...md.defects[d]];
                         for (let r in md.stationRemarks) newRow.stationRemarks[r] = md.stationRemarks[r];
@@ -1523,16 +1567,20 @@
                 paretoColors
             );
 
-            let totalA = 0, totalN = 0, totalF = 0;
+            let totalA = 0, totalN = 0, totalF = 0, totalIP = 0;
             lineData.shifts.forEach(s => { 
-                s.rows.forEach(r => { totalA += r.a; totalN += r.n; totalF += r.f; });
+                s.rows.forEach(r => { totalA += r.a; totalN += r.n; totalF += r.f; totalIP += (r.inProgress || 0); });
             });
+
+            const pieLabels = totalIP > 0 ? ['A', '注意 (Attention)', 'F', 'In Progress'] : ['A', '注意 (Attention)', 'F'];
+            const pieValues = totalIP > 0 ? [totalA, totalN, totalF, totalIP] : [totalA, totalN, totalF];
+            const pieColors = totalIP > 0 ? ['#a9d08e', '#eda100', '#ff4d4d', '#bab0ac'] : ['#a9d08e', '#eda100', '#ff4d4d'];
 
             drawNativePie(
                 document.getElementById(`gradePie_${line}`),
-                ['A', '注意 (Attention)', 'F'],
-                [totalA, totalN, totalF],
-                ['#a9d08e', '#eda100', '#ff4d4d']
+                pieLabels,
+                pieValues,
+                pieColors
             );
 
             let aggRemarks = {};
@@ -1632,15 +1680,18 @@
         const tableLayouts = currentRenderedTables.map(lineData => {
             const shiftLayouts = lineData.shifts.map(shift => {
                 const rowLayouts = shift.rows.map(r => {
-                    let desc = Object.entries(r.defects).sort((a, b) => b[1].length - a[1].length).map(([k, v]) => {
+                    let descParts = Object.entries(r.defects).sort((a, b) => b[1].length - a[1].length).map(([k, v]) => {
                         let uniqueWS = [...new Set(v.filter(w => w !== ''))].map(w => 'WS' + w).join(',');
                         let wsStr = uniqueWS ? ` ${uniqueWS}` : '';
                         return `${k}${wsStr} (${v.length})`;
-                    }).join(', ');
-                    if (desc === '') desc = '-';
+                    });
+                    let desc = descParts.length > 0 ? descParts.join(', ') : '-';
                     const wrappedDesc = wrapCanvasLines(tCtx, desc, colWidths[8] - 18);
-                    const rowH = Math.max(48, wrappedDesc.length * 20 + 16);
-                    return { r, wrappedDesc, rowH };
+                    const hasIP = (r.inProgress || 0) > 0;
+                    const subH = hasIP ? 26 : 0;
+                    const baseH = Math.max(hasIP ? 36 : 48, wrappedDesc.length * 20 + 16 - subH);
+                    const rowH = baseH + subH;
+                    return { r, wrappedDesc, rowH, baseH, subH, hasIP };
                 });
                 const shiftH = rowLayouts.reduce((s, rl) => s + rl.rowH, 0);
                 return { rowLayouts, shiftH };
@@ -1695,12 +1746,30 @@
                 sl.rowLayouts.forEach(rl => {
                     const r = rl.r;
                     const aRate = r.total > 0 ? ((r.a / r.total) * 100).toFixed(2) + '%' : '0.00%';
-                    const vals = [r.model || '', r.total, r.a, r.n, r.f, aRate];
                     let rcx = x0 + colWidths[0] + colWidths[1];
-                    vals.forEach((v, vIdx) => {
-                        drawCenteredCell(ctx, rcx, rowY, colWidths[vIdx + 2], rl.rowH, String(v), '#ffffff', false, 'center', 13.5);
-                        rcx += colWidths[vIdx + 2];
+                    // Model & Total Output (rolls + m²) span full rowH
+                    drawCenteredCell(ctx, rcx, rowY, colWidths[2], rl.rowH, String(r.model || ''), '#ffffff', false, 'center', 13.5);
+                    rcx += colWidths[2];
+                    const nAreaVal = r.totalArea || 0;
+                    const nAreaFmt = Number.isInteger(nAreaVal) ? nAreaVal.toLocaleString() : nAreaVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    const nTotalOutText = r.total > 0 ? `${r.total} ${r.total === 1 ? 'roll' : 'rolls'}\n(${nAreaFmt} m²)` : '0';
+                    drawCenteredCell(ctx, rcx, rowY, colWidths[3], rl.rowH, nTotalOutText, '#ffffff', r.total > 0, 'center', 12.5);
+                    rcx += colWidths[3];
+
+                    // A, Attention, F, A% occupy baseH; if inProgress > 0, merged sub-row sits directly underneath
+                    const gradeStartX = rcx;
+                    const gradeVals = [r.a, r.n, r.f, aRate];
+                    gradeVals.forEach((v, gIdx) => {
+                        drawCenteredCell(ctx, rcx, rowY, colWidths[4 + gIdx], rl.baseH, String(v), '#ffffff', false, 'center', 13.5);
+                        rcx += colWidths[4 + gIdx];
                     });
+                    if (rl.hasIP) {
+                        const mergedGradeW = colWidths[4] + colWidths[5] + colWidths[6] + colWidths[7];
+                        const nIpUnit = r.inProgress === 1 ? 'roll' : 'rolls';
+                        drawCenteredCell(ctx, gradeStartX, rowY + rl.baseH, mergedGradeW, rl.subH, `⏳ Inspection Ongoing (${r.inProgress} ${nIpUnit})`, '#fff8e6', true, 'center', 11.5);
+                    }
+
+                    // Description spans full rowH
                     drawCenteredCell(ctx, rcx, rowY, colWidths[8], rl.rowH, rl.wrappedDesc.join('\n'), '#ffffff', false, 'left', 13.5);
                     rowY += rl.rowH;
                 });
@@ -1827,13 +1896,14 @@
         const blockMeta = currentRenderedTables.map(lineData => {
             const uniqueRemarks = new Set();
             const aggRemarks = {};
-            let totalA = 0, totalN = 0, totalF = 0;
+            let totalA = 0, totalN = 0, totalF = 0, totalIP = 0;
 
             lineData.shifts.forEach(s => {
                 s.rows.forEach(r => {
                     totalA += r.a;
                     totalN += r.n;
                     totalF += r.f;
+                    totalIP += (r.inProgress || 0);
                     Object.entries(r.stationRemarks).forEach(([rm, cnt]) => {
                         uniqueRemarks.add(rm);
                         aggRemarks[rm] = (aggRemarks[rm] || 0) + cnt;
@@ -1843,8 +1913,9 @@
             const remarkList = Array.from(uniqueRemarks).sort();
             const remarkCount = Math.max(1, remarkList.length);
             const remarkRowH = remarkCount === 1 ? 46 : rowCellH;
-            const blockH = 14 + 250 + 12 + 36 + 40 + (4 * rowCellH) + (remarkCount * remarkRowH) + 16;
-            return { lineData, remarkList, remarkCount, remarkRowH, blockH, totalA, totalN, totalF, aggRemarks };
+            const gradeRowCount = totalIP > 0 ? 5 : 4;
+            const blockH = 14 + 250 + 12 + 36 + 40 + (gradeRowCount * rowCellH) + (remarkCount * remarkRowH) + 16;
+            return { lineData, remarkList, remarkCount, remarkRowH, gradeRowCount, blockH, totalA, totalN, totalF, totalIP, aggRemarks };
         });
 
         const gridRows = Math.ceil(blockMeta.length / cols);
@@ -1901,9 +1972,9 @@
                 drawPieInRect(
                     ctx,
                     bx + 12, pieY + 32, pieCardW, pieCardH - 34,
-                    ['A', '注意', 'F'],
-                    [bm.totalA, bm.totalN, bm.totalF],
-                    ['#a9d08e', '#eda100', '#ff4d4d'],
+                    bm.totalIP > 0 ? ['A', '注意', 'F', 'In Progress'] : ['A', '注意', 'F'],
+                    bm.totalIP > 0 ? [bm.totalA, bm.totalN, bm.totalF, bm.totalIP] : [bm.totalA, bm.totalN, bm.totalF],
+                    bm.totalIP > 0 ? ['#a9d08e', '#eda100', '#ff4d4d', '#bab0ac'] : ['#a9d08e', '#eda100', '#ff4d4d'],
                     cols === 2
                 );
 
@@ -1954,22 +2025,25 @@
                 });
                 ty += 40;
 
-                drawCenteredCell(ctx, tx, ty, cWidths[0], rowCellH * 4, "Comprehensive\nGrade\n(总评)", '#ffffff', true, 'center', 10.5);
+                drawCenteredCell(ctx, tx, ty, cWidths[0], rowCellH * bm.gradeRowCount, "Comprehensive\nGrade\n(总评)", '#ffffff', true, 'center', 10.5);
 
-                let aTot = 0, nTot = 0, fTot = 0, overallTot = 0;
+                let aTot = 0, nTot = 0, fTot = 0, ipTot = 0, overallTot = 0;
                 const shiftTotals = bm.lineData.shifts.map(s => {
-                    let sa = 0, sn = 0, sf = 0, st = 0;
-                    s.rows.forEach(row => { sa += row.a; sn += row.n; sf += row.f; st += row.total; });
-                    aTot += sa; nTot += sn; fTot += sf; overallTot += st;
-                    return { sa, sn, sf, st };
+                    let sa = 0, sn = 0, sf = 0, sip = 0, st = 0;
+                    s.rows.forEach(row => { sa += row.a; sn += row.n; sf += row.f; sip += (row.inProgress || 0); st += row.total; });
+                    aTot += sa; nTot += sn; fTot += sf; ipTot += sip; overallTot += st;
+                    return { sa, sn, sf, sip, st };
                 });
 
                 const gradeRows = [
                     { label: 'A', vals: shiftTotals.map(x => x.sa), tot: aTot, bg: '#ffffff', isBold: false },
                     { label: '注意', vals: shiftTotals.map(x => x.sn), tot: nTot, bg: '#ffffff', isBold: false },
-                    { label: 'F', vals: shiftTotals.map(x => x.sf), tot: fTot, bg: '#ffffff', isBold: false },
-                    { label: 'Total Output\n(总产出)', vals: shiftTotals.map(x => x.st), tot: overallTot, bg: '#f1f1ee', isBold: true }
+                    { label: 'F', vals: shiftTotals.map(x => x.sf), tot: fTot, bg: '#ffffff', isBold: false }
                 ];
+                if (ipTot > 0) {
+                    gradeRows.push({ label: 'In Progress\n(检验中)', vals: shiftTotals.map(x => x.sip), tot: ipTot, bg: '#ffffff', isBold: false });
+                }
+                gradeRows.push({ label: 'Total Output\n(总产出)', vals: shiftTotals.map(x => x.st), tot: overallTot, bg: '#f1f1ee', isBold: true });
 
                 gradeRows.forEach(gr => {
                     let gcx = tx + cWidths[0];
@@ -2231,12 +2305,12 @@
                     let modelsInShift = Object.keys(rawShift.models).filter(m => m !== "" && m !== "Unknown");
                     
                     if (modelsInShift.length === 0) {
-                        tShift.rows.push({ model: storedModel, total: 0, a: 0, n: 0, f: 0, defects: {}, stationRemarks: {} });
+                        tShift.rows.push({ model: storedModel, total: 0, totalArea: 0, a: 0, n: 0, f: 0, inProgress: 0, defects: {}, stationRemarks: {} });
                     } else {
                         modelsInShift.forEach(m => {
                             let md = rawShift.models[m];
                             tShift.rows.push({
-                                model: m, total: md.total, a: md.a, n: md.n, f: md.f,
+                                model: m, total: md.total, totalArea: md.totalArea || 0, a: md.a, n: md.n, f: md.f, inProgress: md.inProgress || 0,
                                 defects: md.defects, stationRemarks: md.stationRemarks
                             });
                         });
@@ -2282,22 +2356,27 @@
                 lineData.shifts.forEach((shift, index) => {
                     const time = globalStore.intervals[index];
                     let timeMergeStartRow = ws_data.length;
-                    let rowsInShift = shift.rows.length;
+                    let excelRowsInShift = 0;
                     
                     shift.rows.forEach((r, rIdx) => {
-                        let desc = r.defects ? Object.entries(r.defects).sort((a, b) => b[1].length - a[1].length).map(([k, v]) => {
+                        let descParts = r.defects ? Object.entries(r.defects).sort((a, b) => b[1].length - a[1].length).map(([k, v]) => {
                             let uniqueWS = [...new Set(v.filter(w => w !== ''))].map(w => 'WS' + w).join(',');
                             let wsStr = uniqueWS ? ` ${uniqueWS}` : '';
                             return `${k}${wsStr} (${v.length})`;
-                        }).join(', ') : '';
-                        if (desc === '') desc = '-';
+                        }) : [];
+                        let desc = descParts.length > 0 ? descParts.join(', ') : '-';
                         
                         const aGradeRate = r.total > 0 ? (r.a / r.total) : 0;
+                        const hasIP = (r.inProgress || 0) > 0;
+                        const currentRowIdx = ws_data.length;
                         
                         const dateCell = (index === 0 && rIdx === 0) ? selectedDate : "";
                         const timeCell = (rIdx === 0) ? time : "";
+                        const exAreaVal = r.totalArea || 0;
+                        const exAreaFmt = Number.isInteger(exAreaVal) ? exAreaVal.toLocaleString() : exAreaVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                        const exTotalOut = r.total > 0 ? `${r.total} ${r.total === 1 ? 'roll' : 'rolls'}\n(${exAreaFmt} m²)` : 0;
                         
-                        let dataArray = [dateCell, timeCell, r.model || "", r.total, r.a, r.n, r.f, aGradeRate, desc];
+                        let dataArray = [dateCell, timeCell, r.model || "", exTotalOut, r.a, r.n, r.f, aGradeRate, desc];
                         
                         let formattedRow = dataArray.map((val, cIdx) => {
                             let cell = { v: val, s: { alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: borderAll } };
@@ -2307,10 +2386,32 @@
                         });
                         ws_data.push(formattedRow);
                         totalDataRows++;
+                        excelRowsInShift++;
+
+                        if (hasIP) {
+                            const ipRowIdx = ws_data.length;
+                            let ipRow = Array.from({length: 9}, (_, cIdx) => ({
+                                v: cIdx === 4 ? `Inspection Ongoing (${r.inProgress} ${r.inProgress === 1 ? 'roll' : 'rolls'})` : "",
+                                s: {
+                                    fill: cIdx >= 4 && cIdx <= 7 ? { fgColor: { rgb: "FFF8E6" } } : undefined,
+                                    font: cIdx === 4 ? { bold: true, color: { rgb: "A14A00" } } : undefined,
+                                    alignment: { horizontal: "center", vertical: "center" },
+                                    border: borderAll
+                                }
+                            }));
+                            ws_data.push(ipRow);
+                            totalDataRows++;
+                            excelRowsInShift++;
+
+                            merges.push({ s: {r: currentRowIdx, c: 2}, e: {r: ipRowIdx, c: 2} }); // Model
+                            merges.push({ s: {r: currentRowIdx, c: 3}, e: {r: ipRowIdx, c: 3} }); // Total Output
+                            merges.push({ s: {r: ipRowIdx, c: 4}, e: {r: ipRowIdx, c: 7} });      // Inspection Ongoing across A..A%
+                            merges.push({ s: {r: currentRowIdx, c: 8}, e: {r: ipRowIdx, c: 8} }); // Description
+                        }
                     });
                     
-                    if (rowsInShift > 1) {
-                        merges.push({ s: {r: timeMergeStartRow, c: 1}, e: {r: timeMergeStartRow + rowsInShift - 1, c: 1} });
+                    if (excelRowsInShift > 1) {
+                        merges.push({ s: {r: timeMergeStartRow, c: 1}, e: {r: timeMergeStartRow + excelRowsInShift - 1, c: 1} });
                     }
                 });
                 
