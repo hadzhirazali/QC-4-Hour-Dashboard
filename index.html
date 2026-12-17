@@ -315,7 +315,7 @@
             let line = lineMatch[0];
             if (!validLines.has(line)) return;
 
-            let timeRaw = row['Cut Film Time'];
+            let timeRaw = row['Cut Film Time'] || row[' Cut Film Time'];
             if (!timeRaw) return;
             let dateObj = parseMESDateObj(timeRaw);
             if (!dateObj || isNaN(dateObj.getTime())) return;
@@ -839,7 +839,7 @@
         if (overwriteExisting) {
             let incomingDates = new Set();
             dataArray.forEach(rawRow => {
-                let tRaw = rawRow['Cut Film Time'];
+                let tRaw = rawRow['Cut Film Time'] || rawRow[' Cut Film Time'];
                 if (!tRaw) return;
                 let dObj = parseMESDateObj(tRaw);
                 if (!dObj || isNaN(dObj.getTime())) return;
@@ -857,8 +857,8 @@
         }
         
         dataArray.sort((a, b) => {
-            let ta = new Date(a['Cut Film Time'] || 0).getTime();
-            let tb = new Date(b['Cut Film Time'] || 0).getTime();
+            let ta = new Date(a['Cut Film Time'] || a[' Cut Film Time'] || 0).getTime();
+            let tb = new Date(b['Cut Film Time'] || b[' Cut Film Time'] || 0).getTime();
             return ta - tb;
         });
         
@@ -870,11 +870,11 @@
             }
             
             let line = String(row['Production Line'] || '').trim();
-            let timeRaw = row['Cut Film Time'];
+            let timeRaw = row['Cut Film Time'] || row[' Cut Film Time'];
             let barcode = row['Large cut labels'] || (row['Scan label'] ? row['Scan label'] + '_' + row['work station'] : row['Document No_']);
             
             if (!line || !timeRaw || !barcode) return;
-            if (!overwriteExisting && processedBarcodes.has(barcode)) return;
+            if (processedBarcodes.has(barcode)) return;
             processedBarcodes.add(barcode);
             
             let dateObj = parseMESDateObj(timeRaw);
@@ -1127,10 +1127,24 @@
                 const sanitizedData = jsonData.map(row => {
                     let cleanRow = {};
                     for (let key in row) {
-                        let cleanKey = String(key).replace(/[.#$\[\]\/]/g, '_');
+                        let cleanKey = String(key).trim().replace(/[.#$\[\]\/]/g, '_');
                         cleanRow[cleanKey] = row[key];
                     }
                     return cleanRow;
+                });
+
+                // Determine which report dates are in this uploaded file
+                let uploadedDatesSet = new Set();
+                sanitizedData.forEach(row => {
+                    let tRaw = row['Cut Film Time'] || row[' Cut Film Time'];
+                    if (!tRaw) return;
+                    let dObj = parseMESDateObj(tRaw);
+                    if (!dObj || isNaN(dObj.getTime())) return;
+                    let hr = dObj.getHours();
+                    let rDObj = new Date(dObj);
+                    if (hr < 8) rDObj.setDate(rDObj.getDate() - 1);
+                    let rD = `${rDObj.getFullYear()}-${String(rDObj.getMonth()+1).padStart(2,'0')}-${String(rDObj.getDate()).padStart(2,'0')}`;
+                    uploadedDatesSet.add(rD);
                 });
 
                 // 1. Parse and render 4-Hour QC summary tables & charts locally (overwrite stale in-progress rolls for uploaded dates)
@@ -1145,23 +1159,67 @@
                 // 2. Simultaneously extract SPC barcode measurements (W1-W4, barcode, time, airValue, thickValue, model)
                 const spcRecordsMap = extractSPCRecordsFromMES(sanitizedData);
 
-                const uploadPayload = { 
-                    uploadTime: new Date().toISOString(), 
-                    rawData: sanitizedData,
-                    userDecisions: globalStore.userDecisions
+                document.getElementById('reportDate').innerHTML = "⏳ Status: Updating 4-Hour Cloud & SPC Barcode Dashboard...";
+
+                // Purge old cloud records for the uploaded dates first so re-uploading never duplicates or adds up old rows
+                const syncCloudForUploadedDates = async () => {
+                    const res = await fetch(FIREBASE_URL, { cache: "no-store" });
+                    const existingCloud = res.ok ? await res.json() : null;
+                    const cleanedCloud = {};
+
+                    if (existingCloud && typeof existingCloud === 'object') {
+                        for (let pushId in existingCloud) {
+                            let rec = existingCloud[pushId];
+                            let filteredRaw = [];
+                            let keep = false;
+
+                            if (Array.isArray(rec.rawData)) {
+                                filteredRaw = rec.rawData.filter(row => {
+                                    let tRaw = row['Cut Film Time'] || row[' Cut Film Time'];
+                                    if (!tRaw) return true;
+                                    let dObj = parseMESDateObj(tRaw);
+                                    if (!dObj || isNaN(dObj.getTime())) return true;
+                                    let hr = dObj.getHours();
+                                    let rDObj = new Date(dObj);
+                                    if (hr < 8) rDObj.setDate(rDObj.getDate() - 1);
+                                    let rD = `${rDObj.getFullYear()}-${String(rDObj.getMonth()+1).padStart(2,'0')}-${String(rDObj.getDate()).padStart(2,'0')}`;
+                                    return !uploadedDatesSet.has(rD);
+                                });
+                                if (filteredRaw.length > 0) keep = true;
+                            }
+
+                            let filteredDec = undefined;
+                            if (rec.userDecisions) {
+                                filteredDec = JSON.parse(JSON.stringify(rec.userDecisions));
+                                uploadedDatesSet.forEach(d => { delete filteredDec[d]; });
+                                if (Object.keys(filteredDec).length > 0) keep = true;
+                            }
+
+                            if (keep) {
+                                cleanedCloud[pushId] = { uploadTime: rec.uploadTime };
+                                if (filteredRaw.length > 0) cleanedCloud[pushId].rawData = filteredRaw;
+                                if (filteredDec && Object.keys(filteredDec).length > 0) cleanedCloud[pushId].userDecisions = filteredDec;
+                            }
+                        }
+                    }
+
+                    const newPushKey = 'upload_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+                    cleanedCloud[newPushKey] = {
+                        uploadTime: new Date().toISOString(),
+                        rawData: sanitizedData,
+                        userDecisions: globalStore.userDecisions
+                    };
+
+                    const putRes = await fetch(FIREBASE_URL, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(cleanedCloud)
+                    });
+                    if (!putRes.ok) throw new Error('4H Cloud PUT failed: ' + putRes.status);
+                    return true;
                 };
 
-                document.getElementById('reportDate').innerHTML = "⏳ Status: Pushing to 4-Hour Cloud & SPC Barcode Dashboard...";
-
-                const qcCloudPromise = fetch(FIREBASE_URL, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(uploadPayload)
-                }).then(r => {
-                    if (!r.ok) throw new Error('4H Cloud HTTP ' + r.status);
-                    return true;
-                });
-
+                const qcCloudPromise = syncCloudForUploadedDates();
                 const spcCloudPromise = pushSPCDataToSharedFirebase(spcRecordsMap);
 
                 Promise.allSettled([qcCloudPromise, spcCloudPromise]).then(results => {
@@ -1170,10 +1228,10 @@
 
                     if (qcOk && spcRes && spcRes.synced) {
                         document.getElementById('reportDate').style.color = "#00695c";
-                        document.getElementById('reportDate').innerHTML = `✅ Status: 4-Hour Report synced & ${spcRes.count} SPC barcodes pushed to SPC Dashboard (${spcRes.method}).`;
+                        document.getElementById('reportDate').innerHTML = `✅ Status: 4-Hour Report replaced & ${spcRes.count} SPC barcodes pushed to SPC Dashboard (${spcRes.method}).`;
                     } else if (qcOk) {
                         document.getElementById('reportDate').style.color = "#00695c";
-                        document.getElementById('reportDate').innerHTML = "✅ Status: 4-Hour Report synced to cloud.";
+                        document.getElementById('reportDate').innerHTML = "✅ Status: 4-Hour Report replaced in cloud.";
                     } else if (spcRes && spcRes.synced) {
                         document.getElementById('reportDate').style.color = "#00695c";
                         document.getElementById('reportDate').innerHTML = `✅ Status: Local 4-Hour Report ready & ${spcRes.count} SPC barcodes pushed to SPC Dashboard (${spcRes.method}).`;
@@ -1240,7 +1298,7 @@
                     
                     if (record.rawData) {
                         filteredRaw = record.rawData.filter(row => {
-                            let timeRaw = row['Cut Film Time'];
+                            let timeRaw = row['Cut Film Time'] || row[' Cut Film Time'];
                             if (!timeRaw) return true; 
                             let dateObj = parseMESDateObj(timeRaw);
                             if (!dateObj || isNaN(dateObj.getTime())) return true;
