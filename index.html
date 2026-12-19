@@ -830,6 +830,19 @@
         processedBarcodes.clear();
     }
 
+    function getMESRecordKey(rawRow) {
+        const row = {};
+        for (let k in rawRow) {
+            let safeKey = String(k).trim().replace(/[.#$\[\]\/]/g, '_');
+            row[safeKey] = rawRow[k];
+        }
+        let line = String(row['Production Line'] || '').trim();
+        let timeRaw = row['Cut Film Time'] || row[' Cut Film Time'];
+        let barcode = row['Large cut labels'] || (row['Scan label'] ? row['Scan label'] + '_' + row['work station'] : row['Document No_']);
+        if (!line || !timeRaw || !barcode) return '';
+        return `${line}__${String(barcode).trim()}`;
+    }
+
     function parseMESData(dataArray, overwriteExisting = false) {
         if (!Array.isArray(dataArray)) return;
         let lastSeenModel = {};
@@ -1000,8 +1013,12 @@
                     records.sort((a, b) => new Date(b.uploadTime) - new Date(a.uploadTime));
                     
                     let cloudDecisions = {};
+                    let allRaw = [];
                     records.forEach(record => {
-                        if (record.rawData && record.rawData.length > 0) parseMESData(record.rawData);
+                        if (record.rawData && record.rawData.length > 0) {
+                            allRaw = allRaw.concat(record.rawData);
+                            parseMESData(record.rawData);
+                        }
                         if (record.userDecisions) {
                             for(let d in record.userDecisions) {
                                 if(!cloudDecisions[d]) cloudDecisions[d] = {};
@@ -1016,6 +1033,7 @@
                             }
                         }
                     });
+                    window._latestCloudRecords = allRaw;
                     globalStore.userDecisions = cloudDecisions;
                     
                     document.getElementById('reportDate').style.color = "#00695c";
@@ -1147,8 +1165,22 @@
                     uploadedDatesSet.add(rD);
                 });
 
-                // 1. Parse and render 4-Hour QC summary tables & charts locally (overwrite stale in-progress rolls for uploaded dates)
-                parseMESData(sanitizedData, true);
+                // 1. Merge/replace in-memory by barcode key (latest uploaded row wins) while keeping other time frames
+                const incomingKeySetLocal = new Set(
+                    sanitizedData.map(r => getMESRecordKey(r)).filter(Boolean)
+                );
+                let mergedRawLocal = [];
+                if (window._latestCloudRecords && Array.isArray(window._latestCloudRecords)) {
+                    mergedRawLocal = window._latestCloudRecords.filter(r => {
+                        let k = getMESRecordKey(r);
+                        return !k || !incomingKeySetLocal.has(k);
+                    });
+                }
+                mergedRawLocal = mergedRawLocal.concat(sanitizedData);
+                window._latestCloudRecords = mergedRawLocal;
+
+                resetDashboardState();
+                parseMESData(mergedRawLocal, false);
                 updateDropdownAndRender();
 
                 let selDate = document.getElementById('dateSelector').value;
@@ -1161,11 +1193,15 @@
 
                 document.getElementById('reportDate').innerHTML = "⏳ Status: Updating 4-Hour Cloud & SPC Barcode Dashboard...";
 
-                // Purge old cloud records for the uploaded dates first so re-uploading never duplicates or adds up old rows
+                // Merge/replace by barcode within each date so partial uploads (e.g. 12:00-16:00)
+                // preserve earlier slots (08:00-12:00) while re-uploading the same rolls updates their status.
                 const syncCloudForUploadedDates = async () => {
                     const res = await fetch(FIREBASE_URL, { cache: "no-store" });
                     const existingCloud = res.ok ? await res.json() : null;
                     const cleanedCloud = {};
+                    const incomingKeySet = new Set(
+                        sanitizedData.map(r => getMESRecordKey(r)).filter(Boolean)
+                    );
 
                     if (existingCloud && typeof existingCloud === 'object') {
                         for (let pushId in existingCloud) {
@@ -1175,15 +1211,9 @@
 
                             if (Array.isArray(rec.rawData)) {
                                 filteredRaw = rec.rawData.filter(row => {
-                                    let tRaw = row['Cut Film Time'] || row[' Cut Film Time'];
-                                    if (!tRaw) return true;
-                                    let dObj = parseMESDateObj(tRaw);
-                                    if (!dObj || isNaN(dObj.getTime())) return true;
-                                    let hr = dObj.getHours();
-                                    let rDObj = new Date(dObj);
-                                    if (hr < 8) rDObj.setDate(rDObj.getDate() - 1);
-                                    let rD = `${rDObj.getFullYear()}-${String(rDObj.getMonth()+1).padStart(2,'0')}-${String(rDObj.getDate()).padStart(2,'0')}`;
-                                    return !uploadedDatesSet.has(rD);
+                                    let recKey = getMESRecordKey(row);
+                                    if (!recKey) return true;
+                                    return !incomingKeySet.has(recKey);
                                 });
                                 if (filteredRaw.length > 0) keep = true;
                             }
@@ -1191,7 +1221,6 @@
                             let filteredDec = undefined;
                             if (rec.userDecisions) {
                                 filteredDec = JSON.parse(JSON.stringify(rec.userDecisions));
-                                uploadedDatesSet.forEach(d => { delete filteredDec[d]; });
                                 if (Object.keys(filteredDec).length > 0) keep = true;
                             }
 
