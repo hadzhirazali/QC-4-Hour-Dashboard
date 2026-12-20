@@ -599,14 +599,31 @@
         const plotW = w - padL - padR;
         const slotW = plotW / labels.length;
 
-        // Auto-detect if defect names will overlap; tilt only when crowded, keep horizontal when normal
-        ctx.font = '600 11.5px system-ui, sans-serif';
-        const maxLblW = Math.max(...labels.map(l => {
-            const s = l.length > 14 ? l.substring(0, 12) + '..' : l;
-            return ctx.measureText(s).width;
-        }));
-        const shouldTilt = labels.length > 6 || maxLblW > (slotW - 6);
-        const padB = shouldTilt ? 76 : 50;
+        // Split long defect names cleanly into up to 2 lines (no ".." truncation unless extremely long)
+        const wrapLabelTwoLines = (text, maxCharsPerLine = 15) => {
+            const str = String(text || '').trim();
+            if (str.length <= maxCharsPerLine) return [str];
+            // Try breaking at a space or hyphen near the middle
+            const mid = Math.ceil(str.length / 2);
+            let splitIdx = -1;
+            for (let d = 0; d < str.length / 2; d++) {
+                if (str[mid + d] === ' ' || str[mid + d] === '-') { splitIdx = mid + d + (str[mid + d] === '-' ? 1 : 0); break; }
+                if (str[mid - d] === ' ' || str[mid - d] === '-') { splitIdx = mid - d + (str[mid - d] === '-' ? 1 : 0); break; }
+            }
+            if (splitIdx > 0 && splitIdx < str.length) {
+                const l1 = str.slice(0, splitIdx).trim();
+                const l2 = str.slice(splitIdx).trim();
+                return [l1, l2];
+            }
+            return [str.slice(0, maxCharsPerLine), str.slice(maxCharsPerLine)];
+        };
+
+        const wrappedLabels = labels.map(l => wrapLabelTwoLines(l, 15));
+        ctx.font = '600 11px system-ui, sans-serif';
+        const maxLblW = Math.max(...wrappedLabels.map(lines => Math.max(...lines.map(s => ctx.measureText(s).width))));
+        const hasMultiLine = wrappedLabels.some(lines => lines.length > 1);
+        const shouldTilt = labels.length > 6 || maxLblW > (slotW - 8);
+        const padB = shouldTilt ? 80 : (hasMultiLine ? 58 : 48);
         const plotH = h - padT - padB;
         const maxCount = Math.max(...counts, 1);
         const yMax = Math.ceil(maxCount * 1.25);
@@ -644,23 +661,29 @@
             ctx.fillStyle = (barColors && barColors[i]) ? barColors[i] : '#4E79A7';
             ctx.fillRect(cx - barW / 2, by, barW, barH);
 
+            const linesToDraw = wrappedLabels[i];
             ctx.fillStyle = '#141413';
             if (shouldTilt) {
-                const tiltLbl = lbl.length > 16 ? lbl.substring(0, 14) + '..' : lbl;
                 ctx.save();
-                ctx.translate(cx + 3, ry + padT + plotH + 9);
+                ctx.translate(cx + 4, ry + padT + plotH + 10);
                 ctx.rotate(-Math.PI / 5.5); // ~33 deg tilt so crowded labels never overlap
-                ctx.font = '600 10.5px system-ui, sans-serif';
+                ctx.font = '600 10px system-ui, sans-serif';
                 ctx.textAlign = 'right';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(tiltLbl, 0, 0);
+                const lh = 12;
+                const startY = -((linesToDraw.length - 1) * lh) / 2;
+                linesToDraw.forEach((lineTxt, li) => {
+                    ctx.fillText(lineTxt, 0, startY + li * lh);
+                });
                 ctx.restore();
             } else {
-                const shortLbl = lbl.length > 14 ? lbl.substring(0, 12) + '..' : lbl;
-                ctx.font = '600 11.5px system-ui, sans-serif';
+                ctx.font = '600 11px system-ui, sans-serif';
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(shortLbl, cx, ry + padT + plotH + 18);
+                const lh = 14;
+                linesToDraw.forEach((lineTxt, li) => {
+                    ctx.fillText(lineTxt, cx, ry + padT + plotH + 16 + li * lh);
+                });
             }
 
             const py = ry + padT + plotH - (cumPct[i] / 100) * plotH;
