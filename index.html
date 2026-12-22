@@ -52,6 +52,13 @@
         .excel-table thead tr.header-row th { background-color: inherit; font-weight: normal; }
         
         .excel-table td.desc { text-align: left; line-height: 1.5; }
+        .btn-popout { background: #fff3e6; border-color: #a14a00; color: #a14a00; }
+        .btn-popout:hover { background: #ffe4c4; }
+        .popout-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 10000; align-items: center; justify-content: center; padding: 20px; }
+        .popout-box { background: #fcfcfb; border: 1px solid #141413; border-radius: 12px; width: 100%; max-width: 1120px; max-height: 90vh; overflow-y: auto; padding: 20px; box-shadow: 0 12px 36px rgba(0,0,0,0.35); }
+        .popout-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+        .popout-card { background: #fff; border: 1px solid #e0dfda; border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+        .popout-card pre { margin: 0; white-space: pre-wrap; font-family: var(--font); font-size: 12.5px; line-height: 1.45; background: #f8f8f6; border: 1px solid #e7e6e1; border-radius: 6px; padding: 10px; flex: 1; }
     </style>
 </head>
 <body>
@@ -100,11 +107,16 @@
     </div>
 
     <div id="tablesSection" style="display: none;">
-        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-bottom: 16px; flex-wrap: wrap;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                <button id="open4HrPopoutBtn" class="upload-btn btn-popout">📲 4-Hour Line Summary Pop-Out</button>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-left: auto;">
             <button id="exportExcelBtn_top" class="upload-btn" style="background: #17673f; border-color: #17673f; color: #fff;">📊 Download Excel (下载Excel)</button>
             <button id="copyAll3Btn_top" class="upload-btn" style="background: #4E79A7; border-color: #4E79A7; color: #fff;">📦 Copy All 3 Separate</button>
             <button id="shareTableBtn" class="upload-btn" style="background: #2a78d6; border-color: #2a78d6; color: #fff;">📤 Share Tables Image (Mobile)</button>
             <button id="copyTableBtn" class="upload-btn" style="background: #fff; border-color: #2a78d6; color: #2a78d6;">📋 Copy Tables (PC)</button>
+            </div>
         </div>
         <div id="tablesContainer" style="padding: 10px; background: var(--bg); margin: -10px;"></div>
     </div>
@@ -193,6 +205,24 @@
             </div>
             <button id="modalCopyMsgBtn_bottom" class="upload-btn" style="background:#141413; border-color:#141413; color:#fff; padding:8px 18px; font-size:14px;">📋 Copy WeChat Message</button>
         </div>
+    </div>
+</div>
+
+<!-- 4-Hour Latest Line Summary Pop-Out Modal -->
+<div id="fourHrPopoutModal" class="popout-modal">
+    <div class="popout-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e0dfda; padding-bottom:12px; flex-wrap:wrap; gap:10px;">
+            <div>
+                <h3 style="margin:0; font-size:18px;">📲 Latest 4-Hour Line Summary Pop-Out (W1–W4)</h3>
+                <div id="popoutMetaInfo" style="font-size:12px; color:#52514e; margin-top:4px;">Showing latest active 4-hour timeframe</div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <button id="refreshPopoutFromUploadBtn" class="upload-btn" style="background:#fff8e6; border-color:#a14a00; color:#a14a00;">🔄 Refresh from Upload</button>
+                <button id="copyAll4LinesBtn" class="upload-btn" style="background:#4E79A7; border-color:#4E79A7; color:#fff;">📋 Copy All 4 Lines</button>
+                <button onclick="document.getElementById('fourHrPopoutModal').style.display='none'" class="upload-btn" style="background:#ffebe6; border-color:#ff5c33; color:#cc3300;">✖ Close</button>
+            </div>
+        </div>
+        <div id="popoutCardsGrid" class="popout-grid"></div>
     </div>
 </div>
 
@@ -866,6 +896,13 @@
         return `${line}__${String(barcode).trim()}`;
     }
 
+    function formatFirstWordCap(text) {
+        const cleaned = String(text || '').trim().replace(/\s+/g, ' ');
+        if (!cleaned) return '';
+        const lower = cleaned.toLowerCase();
+        return lower.charAt(0).toUpperCase() + lower.slice(1);
+    }
+
     function parseMESData(dataArray, overwriteExisting = false) {
         if (!Array.isArray(dataArray)) return;
         let lastSeenModel = {};
@@ -951,6 +988,8 @@
                 shiftData.models[currentModel] = { total: 0, totalArea: 0, a: 0, n: 0, f: 0, inProgress: 0, defects: {}, stationRemarks: {} };
             }
             let mData = shiftData.models[currentModel];
+            if (!mData.aMinus) mData.aMinus = 0;
+            if (!mData.fDefects) mData.fDefects = {};
             let comp = String(row['Comprehensive inspection'] || '').trim();
 
             // Extract area (m²) from MES export columns (Area / Square meter / Length * Width)
@@ -988,6 +1027,25 @@
                 else remarkKey = 'In Progress';
             }
             mData.stationRemarks[remarkKey] = (mData.stationRemarks[remarkKey] || 0) + 1;
+            if (comp === 'A' && /A-|A\s*-|LGC\s*A-|LGC-/i.test(remarkKey)) {
+                mData.aMinus += 1;
+            }
+            if (comp === 'F') {
+                const ws = String(row['work station'] || row['Work station'] || row['Work Station'] || '').trim();
+                const fSources = [
+                    row['The main defects in the appearance of large slitting'],
+                    row['The appearance of the quality inspection instrument is mainly defective']
+                ];
+                fSources.forEach(src => {
+                    if (src && typeof src === 'string' && src.trim() !== '') {
+                        const fName = formatFirstWordCap(src);
+                        if (fName) {
+                            if (!mData.fDefects[fName]) mData.fDefects[fName] = [];
+                            mData.fDefects[fName].push(ws);
+                        }
+                    }
+                });
+            }
             
             if (comp === '注意') {
                 let def1 = row['The main defects in the appearance of large slitting'];
@@ -996,7 +1054,7 @@
                 
                 const addDefect = (desc) => {
                     if (desc && typeof desc === 'string' && desc.trim() !== '') {
-                        let nDef = desc.trim().charAt(0).toUpperCase() + desc.trim().slice(1).toLowerCase();
+                        let nDef = formatFirstWordCap(desc);
                         if (!mData.defects[nDef]) mData.defects[nDef] = [];
                         mData.defects[nDef].push(ws);
                     }
@@ -1612,7 +1670,7 @@
                 
                 if (modelsInShift.length === 0) {
                     tShift.rows.push({
-                        model: storedModel, total: 0, totalArea: 0, a: 0, n: 0, f: 0, inProgress: 0, defects: {}, stationRemarks: {}
+                        model: storedModel, total: 0, totalArea: 0, a: 0, aMinus: 0, n: 0, f: 0, inProgress: 0, defects: {}, fDefects: {}, stationRemarks: {}
                     });
                 } else {
                     modelsInShift.forEach(m => {
@@ -1622,6 +1680,11 @@
                         };
                         for (let d in md.defects) newRow.defects[d] = [...md.defects[d]];
                         for (let r in md.stationRemarks) newRow.stationRemarks[r] = md.stationRemarks[r];
+                        newRow.aMinus = md.aMinus || 0;
+                        newRow.fDefects = {};
+                        if (md.fDefects) {
+                            for (let fd in md.fDefects) newRow.fDefects[fd] = [...md.fDefects[fd]];
+                        }
                         tShift.rows.push(newRow);
                     });
                 }
@@ -2641,6 +2704,360 @@
             setTimeout(() => btn.textContent = originalText, 2000);
         }
     }
+</script>
+
+<script>
+    function format12HrRange(slotStr) {
+        const map = {
+            "08:00-12:00": "08:00 AM - 12:00 PM",
+            "12:00-16:00": "12:00 PM - 04:00 PM",
+            "16:00-20:00": "04:00 PM - 08:00 PM",
+            "20:00-00:00": "08:00 PM - 12:00 AM",
+            "00:00-04:00": "12:00 AM - 04:00 AM",
+            "04:00-08:00": "04:00 AM - 08:00 AM"
+        };
+        return map[slotStr] || slotStr;
+    }
+
+    function pctStr(part, total) {
+        if (!total || total <= 0) return "0.00%";
+        const v = (part / total) * 100;
+        return v.toFixed(2) + "%";
+    }
+
+    function getLatestActiveShiftIndex(selectedDate) {
+        const activeData = globalStore.data_by_date[selectedDate] || {};
+        const lines = ["W1", "W2", "W3", "W4"];
+        let latestIdx = -1;
+        for (let i = globalStore.intervals.length - 1; i >= 0; i--) {
+            const hasOutput = lines.some(line => {
+                const ld = activeData[line];
+                return ld && ld.shifts && ld.shifts[i] && ld.shifts[i].total > 0;
+            });
+            if (hasOutput) {
+                latestIdx = i;
+                break;
+            }
+        }
+        return latestIdx >= 0 ? latestIdx : 0;
+    }
+
+    function buildLine4HrSummaryText(line, selectedDate, shiftIdx) {
+        const slotStr = globalStore.intervals[shiftIdx] || "08:00-12:00";
+        const range12 = format12HrRange(slotStr);
+        const dayData = (globalStore.data_by_date[selectedDate] || {})[line];
+        const shift = dayData && dayData.shifts ? dayData.shifts[shiftIdx] : null;
+        const modelsObj = shift && shift.models ? shift.models : {};
+        let modelNames = Object.keys(modelsObj).filter(m => m && m !== "Unknown");
+
+        // Fallback to manual decision or rendered table model from front data
+        const storedModel = (globalStore.userDecisions[selectedDate] &&
+            globalStore.userDecisions[selectedDate][line] &&
+            globalStore.userDecisions[selectedDate][line][shiftIdx]) ? String(globalStore.userDecisions[selectedDate][line][shiftIdx]).trim() : "";
+        let renderedModel = "";
+        const renderedLine = currentRenderedTables.find(t => t.title === line);
+        if (renderedLine && renderedLine.shifts && renderedLine.shifts[shiftIdx]) {
+            const rModels = renderedLine.shifts[shiftIdx].rows.map(r => (r.model || '').trim()).filter(Boolean);
+            if (rModels.length > 0) renderedModel = [...new Set(rModels)].join(", ");
+        }
+        const modelLabel = modelNames.length > 0 ? modelNames.join(", ") : (storedModel || renderedModel || "-");
+
+        let total = 0, totalArea = 0, a = 0, aMinus = 0, att = 0, f = 0;
+        const attDefectCounts = {};
+        const fDefectCounts = {};
+        const remarkCounts = {};
+
+        modelNames.forEach(m => {
+            const md = modelsObj[m];
+            total += md.total || 0;
+            totalArea += md.totalArea || 0;
+            const rowAMinus = md.aMinus || 0;
+            const rowA = Math.max(0, (md.a || 0) - rowAMinus);
+            a += rowA;
+            aMinus += rowAMinus;
+            att += md.n || 0;
+            f += md.f || 0;
+
+            if (md.defects) {
+                Object.entries(md.defects).forEach(([dName, wsArr]) => {
+                    attDefectCounts[dName] = (attDefectCounts[dName] || 0) + (Array.isArray(wsArr) ? wsArr.length : 0);
+                });
+            }
+            if (md.fDefects) {
+                Object.entries(md.fDefects).forEach(([dName, wsArr]) => {
+                    fDefectCounts[dName] = (fDefectCounts[dName] || 0) + (Array.isArray(wsArr) ? wsArr.length : 0);
+                });
+            }
+            if (md.stationRemarks) {
+                Object.entries(md.stationRemarks).forEach(([rm, cnt]) => {
+                    remarkCounts[rm] = (remarkCounts[rm] || 0) + (cnt || 0);
+                });
+            }
+        });
+
+        const ongoingCount = Math.max(0, total - (a + aMinus + att + f));
+
+        const areaFmt = Number.isInteger(totalArea)
+            ? totalArea.toLocaleString()
+            : totalArea.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const outputLine = total > 0
+            ? `Output : ${total} ${total === 1 ? 'roll' : 'rolls'} | ${areaFmt} m²`
+            : `Output : 0 rolls`;
+
+        const linesOut = [
+            `${line} (${modelLabel})`,
+            range12,
+            outputLine,
+            ``,
+            `A : ${a} ${a === 1 ? 'roll' : 'rolls'}`,
+            `A GRADE : ${pctStr(a, total)}`,
+            ``,
+            `A- : ${aMinus} ${aMinus === 1 ? 'roll' : 'rolls'}`,
+            `A- GRADE : ${pctStr(aMinus, total)}`,
+            ``,
+            `ATT : ${att} ${att === 1 ? 'roll' : 'rolls'}`,
+            `ATT% : ${pctStr(att, total)}`
+        ];
+
+        const attEntries = Object.entries(attDefectCounts).sort((x, y) => y[1] - x[1]);
+        if (attEntries.length > 0) {
+            attEntries.forEach(([dName]) => {
+                linesOut.push(formatFirstWordCap(dName));
+            });
+        }
+
+        linesOut.push(``);
+        linesOut.push(`F: ${f} ${f === 1 ? 'roll' : 'rolls'}`);
+        linesOut.push(`F: ${pctStr(f, total)}`);
+
+        const fEntries = Object.entries(fDefectCounts).sort((x, y) => y[1] - x[1]);
+        if (fEntries.length > 0) {
+            fEntries.forEach(([dName]) => {
+                linesOut.push(formatFirstWordCap(dName));
+            });
+        }
+
+        if (ongoingCount > 0) {
+            linesOut.push(``);
+            linesOut.push(`ONGOING INSPECTION : ${ongoingCount} ${ongoingCount === 1 ? 'roll' : 'rolls'}`);
+            linesOut.push(`ONGOING% : ${pctStr(ongoingCount, total)}`);
+        }
+
+        return linesOut.join("\n");
+    }
+
+    function open4HrSummaryPopout() {
+        const selectedDate = document.getElementById('dateSelector').value;
+        if (!selectedDate) {
+            return alert("Please select a report date first.");
+        }
+        const latestIdx = getLatestActiveShiftIndex(selectedDate);
+        const slotStr = globalStore.intervals[latestIdx] || "08:00-12:00";
+        document.getElementById('popoutMetaInfo').textContent = `Date: ${selectedDate} | Latest 4-Hour Timeframe: ${format12HrRange(slotStr)} (${slotStr})`;
+
+        const lines = ["W1", "W2", "W3", "W4"];
+        const grid = document.getElementById('popoutCardsGrid');
+        grid.innerHTML = '';
+
+        const allTexts = [];
+        lines.forEach(line => {
+            const txt = buildLine4HrSummaryText(line, selectedDate, latestIdx);
+            allTexts.push(txt);
+
+            const card = document.createElement('div');
+            card.className = 'popout-card';
+
+            const head = document.createElement('div');
+            head.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:6px;';
+            head.innerHTML = `<span style="font-weight:700; font-size:14px;">${line}</span>`;
+
+            const copyBtn = document.createElement('button');
+            copyBtn.className = 'upload-btn';
+            copyBtn.style.cssText = 'background:#2a78d6; border-color:#2a78d6; color:#fff; padding:4px 10px; font-size:12px;';
+            copyBtn.textContent = `📋 Copy ${line}`;
+            copyBtn.addEventListener('click', () => {
+                navigator.clipboard.writeText(txt).then(() => {
+                    const prev = copyBtn.textContent;
+                    copyBtn.textContent = '✅ Copied!';
+                    setTimeout(() => copyBtn.textContent = prev, 1800);
+                });
+            });
+
+            head.appendChild(copyBtn);
+            const pre = document.createElement('pre');
+            pre.textContent = txt;
+
+            const editWrap = document.createElement('div');
+            editWrap.style.cssText = 'display:flex; flex-direction:column; gap:6px; margin-top:4px;';
+
+            const mkInput = (ph) => {
+                const inp = document.createElement('input');
+                inp.type = 'text';
+                inp.placeholder = ph;
+                inp.style.cssText = 'padding:5px 8px; border:1px solid #d0cfc9; border-radius:5px; font-size:12px;';
+                return inp;
+            };
+
+            const aInput = mkInput('Edit A note / count (e.g. A:12 or LGC ok)');
+            const aMinusInput = mkInput('Edit A- note / count (e.g. A-:4)');
+            const attInput = mkInput('Edit Attention defect (e.g. Pin hole)');
+            const fInput = mkInput('Edit F defect (e.g. Pin hole, Edge tear)');
+            const labInput = mkInput('Pending lab / oven note (e.g. 5 rolls pending oven)');
+
+            const applyBtn = document.createElement('button');
+            applyBtn.className = 'upload-btn';
+            applyBtn.style.cssText = 'background:#e2efda; border-color:#548235; color:#385723; padding:4px 8px; font-size:12px;';
+            applyBtn.textContent = '✏️ Apply A, A-, ATT, F & Lab Note';
+
+            const keyOverride = `${selectedDate}__${latestIdx}__${line}`;
+            if (window._popoutCustomNotes && window._popoutCustomNotes[keyOverride]) {
+                const saved = window._popoutCustomNotes[keyOverride];
+                aInput.value = saved.aNote || '';
+                aMinusInput.value = saved.aMinusNote || '';
+                attInput.value = saved.attDefect || '';
+                fInput.value = saved.fDefect || '';
+                labInput.value = saved.labNote || '';
+            }
+
+            applyBtn.addEventListener('click', () => {
+                if (!window._popoutCustomNotes) window._popoutCustomNotes = {};
+                const aVal = aInput.value.trim();
+                const aMinusVal = aMinusInput.value.trim();
+                const attVal = formatFirstWordCap(attInput.value);
+                const fVal = formatFirstWordCap(fInput.value);
+                const labVal = labInput.value.trim();
+                window._popoutCustomNotes[keyOverride] = {
+                    aNote: aVal, aMinusNote: aMinusVal, attDefect: attVal, fDefect: fVal, labNote: labVal
+                };
+
+                let baseLines = txt.split('\n');
+
+                const replaceOrInsertAfter = (prefix, newLine) => {
+                    if (!newLine) return;
+                    const idx = baseLines.findIndex(l => l.startsWith(prefix));
+                    if (idx >= 0) baseLines.splice(idx + 1, 0, newLine);
+                    else baseLines.push(newLine);
+                };
+
+                if (aVal) {
+                    const m = aVal.match(/^(\d+)\s*$/);
+                    if (m) {
+                        const idx = baseLines.findIndex(l => /^A : \d+/.test(l));
+                        if (idx >= 0) baseLines[idx] = `A : ${m[1]} ${Number(m[1]) === 1 ? 'roll' : 'rolls'}`;
+                    } else {
+                        replaceOrInsertAfter('A GRADE :', `A note: ${formatFirstWordCap(aVal)}`);
+                    }
+                }
+
+                if (aMinusVal) {
+                    const m = aMinusVal.match(/^(\d+)\s*$/);
+                    if (m) {
+                        const idx = baseLines.findIndex(l => /^A- : \d+/.test(l));
+                        if (idx >= 0) baseLines[idx] = `A- : ${m[1]} ${Number(m[1]) === 1 ? 'roll' : 'rolls'}`;
+                    } else {
+                        replaceOrInsertAfter('A- GRADE :', `A- note: ${formatFirstWordCap(aMinusVal)}`);
+                    }
+                }
+
+                if (attVal) {
+                    const attIdx = baseLines.findIndex(l => l.startsWith('ATT% :'));
+                    const attLine = `${attVal} %`;
+                    if (attIdx >= 0 && !baseLines.slice(attIdx + 1).includes(attLine)) {
+                        baseLines.splice(attIdx + 1, 0, attLine);
+                    }
+                }
+
+                if (fVal) {
+                    const fPctIdx = baseLines.findIndex(l => /^F:\d+(\.\d+)?%$/.test(l.trim()));
+                    const insertAt = fPctIdx >= 0 ? fPctIdx + 1 : baseLines.length;
+                    const afterF = baseLines.slice(insertAt);
+                    const noteStart = afterF.findIndex(l => l.startsWith('⏳ '));
+                    const fItems = noteStart >= 0 ? afterF.slice(0, noteStart) : afterF;
+                    if (!fItems.includes(fVal)) {
+                        baseLines.splice(insertAt, 0, fVal);
+                    }
+                }
+
+                if (labVal) {
+                    baseLines.push('', `⏳ ${labVal}`);
+                }
+
+                const updatedTxt = baseLines.join('\n');
+                pre.textContent = updatedTxt;
+                copyBtn.onclick = () => {
+                    navigator.clipboard.writeText(updatedTxt).then(() => {
+                        const prev = copyBtn.textContent;
+                        copyBtn.textContent = '✅ Copied!';
+                        setTimeout(() => copyBtn.textContent = prev, 1800);
+                    });
+                };
+                const prevApply = applyBtn.textContent;
+                applyBtn.textContent = '✅ Applied!';
+                setTimeout(() => applyBtn.textContent = prevApply, 1500);
+            });
+
+            editWrap.appendChild(aInput);
+            editWrap.appendChild(aMinusInput);
+            editWrap.appendChild(attInput);
+            editWrap.appendChild(fInput);
+            editWrap.appendChild(labInput);
+            editWrap.appendChild(applyBtn);
+
+            card.appendChild(head);
+            card.appendChild(pre);
+            card.appendChild(editWrap);
+            grid.appendChild(card);
+        });
+
+        window._latest4HrAllLinesText = allTexts.join("\n\n--------------------\n\n");
+        document.getElementById('fourHrPopoutModal').style.display = 'flex';
+    }
+
+    document.getElementById('open4HrPopoutBtn').addEventListener('click', open4HrSummaryPopout);
+    document.getElementById('refreshPopoutFromUploadBtn').addEventListener('click', function() {
+        const selectedDate = document.getElementById('dateSelector').value;
+        if (!selectedDate) return;
+        const latestIdx = getLatestActiveShiftIndex(selectedDate);
+        const lines = ["W1", "W2", "W3", "W4"];
+        if (window._popoutCustomNotes) {
+            lines.forEach(line => {
+                delete window._popoutCustomNotes[`${selectedDate}__${latestIdx}__${line}`];
+            });
+        }
+        if (Array.isArray(window._latestCloudRecords) && window._latestCloudRecords.length > 0) {
+            resetDashboardState();
+            parseMESData(window._latestCloudRecords, false);
+            updateDropdownAndRender();
+            const sel = document.getElementById('dateSelector');
+            if (sel && [...sel.options].some(o => o.value === selectedDate)) {
+                sel.value = selectedDate;
+                renderDashboard();
+            }
+        }
+        open4HrSummaryPopout();
+        const prev = this.textContent;
+        this.textContent = '✅ Reset!';
+        setTimeout(() => this.textContent = prev, 1500);
+    });
+
+    document.getElementById('copyAll4LinesBtn').addEventListener('click', function() {
+        const txt = window._latest4HrAllLinesText || '';
+        if (!txt) return;
+        const prev = this.textContent;
+        navigator.clipboard.writeText(txt).then(() => {
+            this.textContent = '✅ Copied All 4 Lines!';
+            setTimeout(() => this.textContent = prev, 2000);
+        });
+    });
+
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape') {
+            const modal = document.getElementById('fourHrPopoutModal');
+            if (modal && modal.style.display === 'flex') {
+                modal.style.display = 'none';
+            }
+        }
+    });
 </script>
 </body>
 </html>
