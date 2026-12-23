@@ -2832,9 +2832,14 @@
 
         const fEntries = Object.entries(fDefectCounts).sort((x, y) => y[1] - x[1]);
         if (fEntries.length > 0) {
-            fEntries.forEach(([dName]) => {
-                linesOut.push(formatFirstWordCap(dName));
-            });
+            const fTotalCount = fEntries.reduce((s, [, cnt]) => s + (cnt || 0), 0);
+            if (fEntries.length === 1) {
+                linesOut.push(`${formatFirstWordCap(fEntries[0][0])} : 100.00%`);
+            } else {
+                fEntries.forEach(([dName, cnt]) => {
+                    linesOut.push(`${formatFirstWordCap(dName)} : ${pctStr(cnt, fTotalCount)}`);
+                });
+            }
         }
 
         if (ongoingCount > 0) {
