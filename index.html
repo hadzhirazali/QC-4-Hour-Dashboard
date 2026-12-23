@@ -1236,13 +1236,6 @@
                         if (userInput !== null && userInput.trim() !== "") {
                             const chosenModel = userInput.trim();
                             globalStore.userDecisions[selectedDate][line][idx] = chosenModel;
-                            // Propagate manual model to later blank slots on the same line if unset
-                            for (let nextIdx = idx + 1; nextIdx < globalStore.intervals.length; nextIdx++) {
-                                const nextShiftTotal = (lineData && lineData.shifts[nextIdx]) ? lineData.shifts[nextIdx].total : 0;
-                                if (nextShiftTotal === 0 && !globalStore.userDecisions[selectedDate][line][nextIdx]) {
-                                    globalStore.userDecisions[selectedDate][line][nextIdx] = chosenModel;
-                                }
-                            }
                         } else {
                             globalStore.userDecisions[selectedDate][line][idx] = ""; 
                         }
