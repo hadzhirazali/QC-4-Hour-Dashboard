@@ -2848,6 +2848,10 @@
             linesOut.push(`ONGOING% : ${pctStr(ongoingCount, total)}`);
         }
 
+        // Leave 2 blank rows at the bottom of the summary so inspectors can press Enter and continue typing
+        linesOut.push(``);
+        linesOut.push(``);
+
         return linesOut.join("\n");
     }
 
@@ -2880,17 +2884,23 @@
             copyBtn.className = 'upload-btn';
             copyBtn.style.cssText = 'background:#2a78d6; border-color:#2a78d6; color:#fff; padding:4px 10px; font-size:12px;';
             copyBtn.textContent = `📋 Copy ${line}`;
-            copyBtn.addEventListener('click', () => {
-                navigator.clipboard.writeText(txt).then(() => {
+
+
+            head.appendChild(copyBtn);
+            const pre = document.createElement('pre');
+            pre.contentEditable = 'true';
+            pre.spellcheck = false;
+            pre.title = 'Click here to type or press Enter for a new row';
+            pre.style.outline = 'none';
+            pre.textContent = txt;
+            copyBtn.onclick = () => {
+                const currentText = pre.innerText;
+                navigator.clipboard.writeText(currentText).then(() => {
                     const prev = copyBtn.textContent;
                     copyBtn.textContent = '✅ Copied!';
                     setTimeout(() => copyBtn.textContent = prev, 1800);
                 });
-            });
-
-            head.appendChild(copyBtn);
-            const pre = document.createElement('pre');
-            pre.textContent = txt;
+            };
 
             const editWrap = document.createElement('div');
             editWrap.style.cssText = 'display:flex; flex-direction:column; gap:6px; margin-top:4px;';
@@ -3046,7 +3056,10 @@
     });
 
     document.getElementById('copyAll4LinesBtn').addEventListener('click', function() {
-        const txt = window._latest4HrAllLinesText || '';
+        const pres = Array.from(document.querySelectorAll('#popoutCardsGrid .popout-card pre'));
+        const txt = pres.length > 0
+            ? pres.map(p => p.innerText).join('\n\n--------------------\n\n')
+            : (window._latest4HrAllLinesText || '');
         if (!txt) return;
         const prev = this.textContent;
         navigator.clipboard.writeText(txt).then(() => {
