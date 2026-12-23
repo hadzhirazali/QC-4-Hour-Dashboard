@@ -1135,6 +1135,66 @@
     window.addEventListener('DOMContentLoaded', () => { loadFromCloudAndRender(); });
     document.getElementById('syncCloudBtn').addEventListener('click', loadFromCloudAndRender);
 
+    function predictModelForLineSlot(selectedDate, line, idx) {
+        const activeData = globalStore.data_by_date[selectedDate] || {};
+        const lineData = activeData[line];
+        const decisionsForLine = (globalStore.userDecisions[selectedDate] && globalStore.userDecisions[selectedDate][line]) || {};
+
+        const extractShiftModel = (shiftObj) => {
+            if (!shiftObj || !shiftObj.models) return "";
+            const entries = Object.entries(shiftObj.models)
+                .filter(([m, md]) => m && m !== "Unknown" && (md.total || 0) > 0)
+                .sort((a, b) => (b[1].total || 0) - (a[1].total || 0));
+            return entries.length > 0 ? entries[0][0] : "";
+        };
+
+        // 1. Check previous slots (manual entry or MES data)
+        for (let i = idx - 1; i >= 0; i--) {
+            if (decisionsForLine[i] && String(decisionsForLine[i]).trim() !== "") {
+                return String(decisionsForLine[i]).trim();
+            }
+            const m = lineData && lineData.shifts ? extractShiftModel(lineData.shifts[i]) : "";
+            if (m) return m;
+        }
+
+        // 2. Check upcoming slots on the same line
+        if (lineData && lineData.shifts) {
+            for (let i = idx + 1; i < lineData.shifts.length; i++) {
+                const m = extractShiftModel(lineData.shifts[i]);
+                if (m) return m;
+                if (decisionsForLine[i] && String(decisionsForLine[i]).trim() !== "") {
+                    return String(decisionsForLine[i]).trim();
+                }
+            }
+        }
+
+        // 3. Most frequent model across the same line on this date
+        const counts = {};
+        if (lineData && lineData.shifts) {
+            lineData.shifts.forEach(s => {
+                if (!s || !s.models) return;
+                Object.entries(s.models).forEach(([m, md]) => {
+                    if (m && m !== "Unknown" && (md.total || 0) > 0) {
+                        counts[m] = (counts[m] || 0) + (md.total || 0);
+                    }
+                });
+            });
+        }
+        const sortedCounts = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+        if (sortedCounts.length > 0) return sortedCounts[0][0];
+
+        // 4. Fallback to other lines in the same slot (e.g. W1/W3/W4)
+        const lines = ["W1", "W2", "W3", "W4"];
+        for (const otherLine of lines) {
+            if (otherLine === line) continue;
+            const otherShift = activeData[otherLine] && activeData[otherLine].shifts ? activeData[otherLine].shifts[idx] : null;
+            const m = extractShiftModel(otherShift);
+            if (m) return m;
+        }
+
+        return "";
+    }
+
     function promptForMissingModels(selectedDate, syncToCloud = false, reAskBlank = false) {
         let activeData = globalStore.data_by_date[selectedDate];
         if (!activeData) return false;
@@ -1169,22 +1229,20 @@
                     let shouldPrompt = (existingDecision === undefined) || (reAskBlank && String(existingDecision).trim() === "");
 
                     if (shouldPrompt) {
-                        let prevModel = "";
-                        // Auto-suggest model from previous interval's actual MES data or manual input
-                        if (idx > 0) {
-                            if (lineData && lineData.shifts[idx - 1] && lineData.shifts[idx - 1].models) {
-                                let prevModels = Object.keys(lineData.shifts[idx - 1].models).filter(m => m !== "" && m !== "Unknown");
-                                if (prevModels.length > 0) prevModel = prevModels[0];
-                            }
-                            if (!prevModel && globalStore.userDecisions[selectedDate][line][idx - 1]) {
-                                prevModel = globalStore.userDecisions[selectedDate][line][idx - 1];
-                            }
-                        }
+                        const predictedModel = predictModelForLineSlot(selectedDate, line, idx);
                         
-                        let userInput = prompt(`⚠️ Missing Data Detected!\n\nNo output found for ${line} during ${timeInterval} (other lines have data).\n\nPlease enter the Model name (e.g. SW509J, SW810K).\nLeave blank if the line was down.`, prevModel);
+                        let userInput = prompt(`⚠️ Missing Data Detected!\n\nNo output found for ${line} during ${timeInterval} (other lines have data).\n\nPredicted Model: ${predictedModel || 'None'}\nPlease enter or confirm the Model name (e.g. SW509J, SW810K).\nLeave blank if the line was down.`, predictedModel);
                         
                         if (userInput !== null && userInput.trim() !== "") {
-                            globalStore.userDecisions[selectedDate][line][idx] = userInput.trim();
+                            const chosenModel = userInput.trim();
+                            globalStore.userDecisions[selectedDate][line][idx] = chosenModel;
+                            // Propagate manual model to later blank slots on the same line if unset
+                            for (let nextIdx = idx + 1; nextIdx < globalStore.intervals.length; nextIdx++) {
+                                const nextShiftTotal = (lineData && lineData.shifts[nextIdx]) ? lineData.shifts[nextIdx].total : 0;
+                                if (nextShiftTotal === 0 && !globalStore.userDecisions[selectedDate][line][nextIdx]) {
+                                    globalStore.userDecisions[selectedDate][line][nextIdx] = chosenModel;
+                                }
+                            }
                         } else {
                             globalStore.userDecisions[selectedDate][line][idx] = ""; 
                         }
@@ -3070,9 +3128,13 @@
 
     document.addEventListener('keydown', function(e) {
         if (e.key === 'Escape') {
-            const modal = document.getElementById('fourHrPopoutModal');
-            if (modal && modal.style.display === 'flex') {
-                modal.style.display = 'none';
+            const popoutModal = document.getElementById('fourHrPopoutModal');
+            if (popoutModal && popoutModal.style.display === 'flex') {
+                popoutModal.style.display = 'none';
+            }
+            const tripleModal = document.getElementById('tripleCopyModal');
+            if (tripleModal && tripleModal.style.display === 'flex') {
+                tripleModal.style.display = 'none';
             }
         }
     });
